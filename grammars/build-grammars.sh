@@ -19,13 +19,12 @@
 #
 # tree-sitter-php is pinned to v0.25.2, newer than the npm release (0.24.2).
 #
-# tree-sitter-scala is pinned for XML-literal support. No
-# released tree-sitter-scala parses Scala's XML literals at all (0.24.0, the
-# latest, has no xml rules), and a corpus that uses them parses badly enough
-# to defeat matching entirely — on apache/daffodil, 62 of 312 files carried
-# ERROR nodes before the pin and 3 after. All three pins ship a pre-generated
-# src/parser.c, so no tree-sitter CLI is needed to build. Revisit when
-# upstream cuts a release containing the XML work (PRs #604, #606).
+# tree-sitter-scala v0.26.15 includes XML literals (PRs #604, #606),
+# which are missing from the npm release (0.24.0). The original XML pin
+# reduced files with ERROR nodes on apache/daffodil from 62 of 312 to 3.
+#
+# All three pins ship a pre-generated src/parser.c, so no tree-sitter
+# CLI is needed to build.
 
 set -e
 cd "$(dirname "$0")"

@@ -219,8 +219,24 @@ let test_kotlin_comment_after_imports () =
     [ "import_list"; "multiline_comment"; "class_declaration" ]
     types
 
+(* XML support is why the Scala grammar is pinned beyond the npm release. *)
+let test_scala_xml_literal () =
+  let xml = {|<item id="1">{name}</item>|} in
+  let tree =
+    Diffract.parse_tree ~ctx ~language:"scala"
+      ("object Example { val doc = " ^ xml ^ " }")
+  in
+  Alcotest.(check (list (pair int int)))
+    "no parse errors" []
+    (Tree.unparsed_regions tree);
+  Alcotest.(check (list string))
+    "XML literal spans the element and embedded Scala expression" [ xml ]
+    (List.map (Tree.text tree.source)
+       (Tree.find_by_type "xml_expression" tree.root))
+
 let tests =
   [
+    Alcotest.test_case "scala XML literal" `Quick test_scala_xml_literal;
     Alcotest.test_case "root node type" `Quick test_root_node_type;
     Alcotest.test_case "kotlin modifier-led declarations" `Quick
       test_kotlin_modifier_led_declarations;
