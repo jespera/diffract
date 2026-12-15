@@ -1,8 +1,8 @@
 #!/bin/bash
 # Build tree-sitter grammar static libraries
 #
-# Two grammars are pinned to git rather than an npm release (see
-# package.json), both to an exact sha so a rebuild is reproducible.
+# Three grammars are pinned to git rather than an npm release (see
+# package.json), each to an exact sha so a rebuild is reproducible.
 #
 # tree-sitter-kotlin has no usable release — its tags stop at 0.3.8 while the
 # default branch carries 0.4.0 — and the pin matters for correctness, not just
@@ -17,11 +17,13 @@
 # the tree (both guarded in tests/test_node.ml). It then moved to #327 for three
 # scanner fixes, among them `where` used as an identifier.
 #
+# tree-sitter-php is pinned to v0.25.2, newer than the npm release (0.24.2).
+#
 # tree-sitter-scala is pinned for XML-literal support. No
 # released tree-sitter-scala parses Scala's XML literals at all (0.24.0, the
 # latest, has no xml rules), and a corpus that uses them parses badly enough
 # to defeat matching entirely — on apache/daffodil, 62 of 312 files carried
-# ERROR nodes before the pin and 3 after. Both pins ship a pre-generated
+# ERROR nodes before the pin and 3 after. All three pins ship a pre-generated
 # src/parser.c, so no tree-sitter CLI is needed to build. Revisit when
 # upstream cuts a release containing the XML work (PRs #604, #606).
 
