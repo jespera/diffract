@@ -1,0 +1,8 @@
+# residual
+--- a/a.kt
++++ b/a.kt
+@@ -5,0 +6,4 @@
++
++fun appended() {
++    println("appended")
++}

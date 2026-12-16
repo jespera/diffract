@@ -1,0 +1,7 @@
+# residual
+--- a/a.kt
++++ b/a.kt
+@@ -3,0 +4,1 @@
++import x.Beta
+@@ -5,1 +5,0 @@
+-import x.Old as Renamed
