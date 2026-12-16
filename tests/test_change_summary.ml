@@ -316,17 +316,52 @@ let run_case case_name () =
    bugs (rule ordering, site-scoping, rules overlapping within a file)
    that the per-(rule,site) safety gate cannot see.
 
-   Per Modified file: apply the rules whose [sites] include it, in rule-id
-   order, via the *emitted* pattern text (so this re-consumes the
-   serialized rules), then:
-   - residual-free file: the rules alone must reconstruct [after]. Compared
-     as *trees* (Tree.equal), not text: M1.9a suppresses whitespace-only
-     gaps, so reconstruction is guaranteed only up to formatting.
-   - residual-bearing file: re-diffing the rule-applied source against
-     [after] must reproduce the emitted residual exactly — i.e. rules +
-     residual provably compose to [after]. (Applying the serialized
-     residual would need real hunk headers; that's deferred, so we verify
-     the gap compositionally instead.) *)
+   Apply the emitted zero-context patch directly. Regenerating the patch
+   with the production filter would reproduce its omissions too. *)
+
+let apply_residual source patch =
+  let terminated = String.ends_with ~suffix:"\n" source in
+  let text =
+    if terminated then String.sub source 0 (String.length source - 1)
+    else source
+  in
+  let lines = Array.of_list (String.split_on_char '\n' text) in
+  let cursor = ref 0 and result = ref [] in
+  let emit line = result := line :: !result in
+  let copy_until stop =
+    if stop < !cursor || stop > Array.length lines then
+      Alcotest.fail "invalid original hunk position";
+    while !cursor < stop do
+      emit lines.(!cursor);
+      incr cursor
+    done
+  in
+  let rec body minus plus = function
+    | rest when minus = 0 && plus = 0 -> headers rest
+    | line :: rest when minus > 0 && String.starts_with ~prefix:"-" line ->
+        Alcotest.(check string)
+          "removed line" lines.(!cursor)
+          (String.sub line 1 (String.length line - 1));
+        incr cursor;
+        body (minus - 1) plus rest
+    | line :: rest when plus > 0 && String.starts_with ~prefix:"+" line ->
+        emit (String.sub line 1 (String.length line - 1));
+        body minus (plus - 1) rest
+    | _ -> Alcotest.fail "malformed zero-context hunk"
+  and headers = function
+    | [] -> ()
+    | line :: rest when String.starts_with ~prefix:"@@ " line ->
+        Scanf.sscanf line "@@ -%d,%d +%d,%d @@" (fun start minus target plus ->
+            copy_until (if minus = 0 then start else start - 1);
+            Alcotest.(check int)
+              "target hunk position" (List.length !result)
+              (if plus = 0 then target else target - 1);
+            body minus plus rest)
+    | _ :: rest -> headers rest
+  in
+  headers (String.split_on_char '\n' patch);
+  copy_until (Array.length lines);
+  String.concat "\n" (List.rev !result) ^ if terminated then "\n" else ""
 
 let rule_id_num (r : Change_summary.rule) =
   (* "R12" -> 12; for ordering the per-file rule application. *)
@@ -348,7 +383,7 @@ let roundtrip_case case_name () =
     (fun (fc : Change_summary.file_change) ->
       match fc with
       | Change_summary.Modified
-          { path; moved_to; language; before_source; after_source } -> (
+          { path; language; before_source; after_source; _ } ->
           let claiming =
             summary.rules
             |> List.filter (fun (r : Change_summary.rule) ->
@@ -358,37 +393,25 @@ let roundtrip_case case_name () =
           let applied =
             List.fold_left
               (fun src (r : Change_summary.rule) ->
-                try
-                  Matcher.transform ~ctx ~language:r.language
-                    ~pattern_text:r.pattern_text ~source_text:src
-                with _ -> src)
+                Matcher.transform ~ctx ~language:r.language
+                  ~pattern_text:r.pattern_text ~source_text:src)
               before_source claiming
           in
-          match residual_for path with
-          | None ->
-              let t1 = Tree.parse ~ctx ~language applied in
-              let t2 = Tree.parse ~ctx ~language after_source in
-              Alcotest.(check bool)
-                (Printf.sprintf
-                   "%s: %s reconstructs after rules alone (tree-equal)"
-                   case_name path)
-                true
-                (Tree.equal t1.Tree.source t1.Tree.root t2.Tree.source
-                   t2.Tree.root)
-          | Some res ->
-              (* Recompute the residual the same way summarize renders it
-                 (zero-context, layout-only hunks dropped) — the check is
-                 that the emitted residual truthfully relates the actual
-                 post-rule intermediate to the after-source. *)
-              let regen =
-                Change_summary.residual_diff ~ctx ~language ~before_path:path
-                  ~file_path:(Option.value moved_to ~default:path)
-                  ~original:applied ~transformed:after_source ()
-              in
-              Alcotest.(check string)
-                (Printf.sprintf "%s: %s residual bridges rules->after" case_name
-                   path)
-                res.res_diff regen)
+          let rebuilt =
+            match residual_for path with
+            | None -> applied
+            | Some res -> apply_residual applied res.res_diff
+          in
+          if String.starts_with ~prefix:"kotlin_insert_" case_name then
+            Alcotest.(check string)
+              "exact insertion replay" after_source rebuilt;
+          let parse = Tree.parse ~ctx ~language in
+          let actual = parse rebuilt and expected = parse after_source in
+          Alcotest.(check bool)
+            (Printf.sprintf "%s: %s rules and residual reconstruct target"
+               case_name path)
+            true
+            (Tree.equal rebuilt actual.root after_source expected.root)
       | Change_summary.Added _ | Change_summary.Deleted _ -> ())
     changeset.files
 
@@ -583,6 +606,32 @@ let tests =
            ^ "\"unparsed\":[{\"file\":\"z.kt\",\"lines\":[{\"from\":1,\"to\":1}]}]}\n"
             )
             out);
+      Alcotest.test_case "residual: skipped layout does not shift later hunks"
+        `Quick (fun () ->
+          let ctx = Context.create () in
+          let original = "val a = 1\nval b = 2\nval c = 3\n" in
+          let transformed = "\n\nval a = 1\nval b = 2\nval c = 4\n" in
+          let patch =
+            Change_summary.residual_diff ~ctx ~language:"kotlin"
+              ~file_path:"x.kt" ~original ~transformed ()
+          in
+          Alcotest.(check string)
+            "only the value changes" "val a = 1\nval b = 2\nval c = 4\n"
+            (apply_residual original patch));
+      Alcotest.test_case "ignore-formatting: insertion beyond blank lines"
+        `Quick (fun () ->
+          let ctx = Context.create () in
+          let original = "fun first() {}\n\n\n\nfun last() {}\n" in
+          let transformed =
+            "fun first() {}\n\n\n\nfun mid() {}\nfun last() {}\n"
+          in
+          let patch =
+            Change_summary.residual_diff ~ignore_formatting:true ~ctx
+              ~language:"kotlin" ~file_path:"x.kt" ~original ~transformed ()
+          in
+          Alcotest.(check string)
+            "function survives filtering" transformed
+            (apply_residual original patch));
       (* [~ignore_formatting] drops a reflow-only residual — re-indentation plus
          a trailing comma, which a formatter adds — but keeps a structural
          change (an inserted brace block), so it does not over-suppress. Tested

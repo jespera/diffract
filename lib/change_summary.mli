@@ -105,12 +105,10 @@ val collect_one_sided_candidates :
 
 (** Residual diff from a post-rule intermediate ([original]) to the real
     after-source ([transformed]): a zero-context unified diff with layout-only
-    hunks dropped — a hunk is kept only when it touches a tree-level changed
-    region of the (original, transformed) diff, since layout (re-indentation,
-    spacing, line splits) is invisible to the parse tree and states nothing
-    about the change. Returns [""] when the gap is entirely layout. This is the
-    renderer [summarize] uses for residuals; exposed so tests can recompute a
-    residual the same way. *)
+    hunks suppressed. The renderer first selects hunks overlapping structural
+    changes, then checks the result against the target tree. If filtering
+    would lose a structural change, it emits the full file diff. Returns [""]
+    for a layout-only change unless the file also moved. *)
 val residual_diff :
   ?ignore_formatting:bool ->
   ?before_path:string ->

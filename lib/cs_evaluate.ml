@@ -152,15 +152,15 @@ let string_mem ~sub s =
   at 0
 
 (** Residual diff from a post-rule intermediate to the real after-source, with
-    layout-only hunks dropped (§9.1): a hunk is kept only when it touches a
-    tree-level changed region of the (intermediate, after) diff. Layout —
-    re-indentation, [{ }] vs [{}], line splits — is invisible to the parse tree,
-    so a hunk over lines no changed region touches states nothing about the
-    change; the summary's reconstruction guarantee is already modulo layout (the
-    whole-file gap check, the gate's tree-level re-diff). Returns [""] when the
-    gap is entirely layout. Conservative in the keep direction: hunk and region
-    line spans are each widened by one line before intersecting, and an
-    unparseable side falls back to the unfiltered diff.
+    layout-only hunks dropped (§9.1): first select hunks touching a tree-level
+    changed region of the (intermediate, after) diff. Layout — re-indentation,
+    [{ }] vs [{}], line splits — is invisible to the parse tree, so a hunk over
+    lines no changed region touches states nothing about the change; the
+    summary's reconstruction guarantee is already modulo layout (the whole-file
+    gap check, the gate's tree-level re-diff). Returns [""] when the gap is
+    entirely layout. Validate the filtered result against the target: insertion
+    anchors can precede blank lines, and the tree and line diffs can align
+    different siblings. Fall back to the full patch if necessary.
 
     With [ignore_formatting], the changed-region oracle also treats
     added/removed bare separators (trailing commas, redundant semicolons) as
@@ -190,7 +190,7 @@ let residual_diff ?(ignore_formatting = false) ?before_path ~ctx ~language
   in
   if original = transformed then rename_only ()
   else
-    let keep_hunk =
+    let filters =
       try
         let bt = Tree.parse ~ctx ~language original in
         let at = Tree.parse ~ctx ~language transformed in
@@ -224,15 +224,26 @@ let residual_diff ?(ignore_formatting = false) ?before_path ~ctx ~language
               else (line_of s, line_of (e - 1)))
             regions
         in
-        Some
-          (fun ~orig_start ~orig_len ->
-            let h_lo = if orig_len = 0 then orig_start - 1 else orig_start in
-            let h_hi =
-              if orig_len = 0 then orig_start else orig_start + orig_len - 1
-            in
-            List.exists
-              (fun (lo, hi) -> max lo h_lo <= min hi h_hi)
-              region_spans)
+        let keep_hunk ~orig_start ~orig_len =
+          let h_lo = if orig_len = 0 then orig_start - 1 else orig_start in
+          let h_hi =
+            if orig_len = 0 then orig_start else orig_start + orig_len - 1
+          in
+          List.exists (fun (lo, hi) -> max lo h_lo <= min hi h_hi) region_spans
+        in
+        let accept_filtered rebuilt =
+          try
+            let tree = Tree.parse ~ctx ~language rebuilt in
+            Tree.equal rebuilt tree.root transformed at.root
+            || ignore_formatting
+               && changed_regions ~ignore_separators:true
+                    (Tree_diff.diff ~before:tree ~after:at)
+                  = []
+          with
+          | (Stack_overflow | Out_of_memory | Sys.Break) as e -> raise e
+          | _ -> false
+        in
+        Some (keep_hunk, accept_filtered)
       with
       | (Stack_overflow | Out_of_memory | Sys.Break) as e -> raise e
       | e ->
@@ -242,13 +253,13 @@ let residual_diff ?(ignore_formatting = false) ?before_path ~ctx ~language
           None
     in
     let d =
-      match keep_hunk with
+      match filters with
       | None ->
           Text_diff.generate_diff ~context:0 ?before_path ~file_path ~original
             ~transformed ()
-      | Some keep_hunk ->
-          Text_diff.generate_diff ~context:0 ~keep_hunk ?before_path ~file_path
-            ~original ~transformed ()
+      | Some (keep_hunk, accept_filtered) ->
+          Text_diff.generate_diff ~context:0 ~keep_hunk ~accept_filtered
+            ?before_path ~file_path ~original ~transformed ()
     in
     if d = "" then rename_only () else d
 
