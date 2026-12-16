@@ -14,6 +14,10 @@
     hunk is filtered out. Change-summary uses this to drop layout-only hunks
     (hunks touching no tree-level changed region).
 
+    [accept_filtered], when provided, checks the text reconstructed by the
+    retained hunks whenever any hunks were dropped. Returning [false] emits the
+    full diff instead.
+
     [before_path], when it differs from [file_path], marks a file that MOVED:
     the diff then carries git's extended header ([diff --git], [rename from],
     [rename to]) ahead of the [---]/[+++] pair, which is what makes [git apply]
@@ -22,6 +26,7 @@
 val generate_diff :
   ?context:int ->
   ?keep_hunk:(orig_start:int -> orig_len:int -> bool) ->
+  ?accept_filtered:(string -> bool) ->
   ?before_path:string ->
   file_path:string ->
   original:string ->

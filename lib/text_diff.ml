@@ -7,12 +7,27 @@
 
 type diff_op = DKeep of string | DRemove of string | DAdd of string
 
-let generate_diff ?(context = 3) ?keep_hunk ?before_path ~file_path ~original
-    ~transformed () =
+let generate_diff ?(context = 3) ?keep_hunk ?accept_filtered ?before_path
+    ~file_path ~original ~transformed () =
   if original = transformed then ""
   else
-    let orig_lines = String.split_on_char '\n' original in
-    let trans_lines = String.split_on_char '\n' transformed in
+    (* A shared terminating newline is not a blank line. Matching its
+       synthetic empty element against an inserted blank line can place
+       a zero-context insertion one line past EOF. *)
+    let terminated =
+      context = 0
+      && String.ends_with ~suffix:"\n" original
+      && String.ends_with ~suffix:"\n" transformed
+    in
+    let lines source =
+      let text =
+        if terminated then String.sub source 0 (String.length source - 1)
+        else source
+      in
+      String.split_on_char '\n' text
+    in
+    let orig_lines = lines original in
+    let trans_lines = lines transformed in
     let buf = Buffer.create 1024 in
     (* A file that moved needs both of its names. Emitting git's extended
        header for that case — and ONLY that case, so unmoved output is
@@ -82,29 +97,56 @@ let generate_diff ?(context = 3) ?keep_hunk ?before_path ~file_path ~original
         (trans_line_at.(k)
         + match ops_arr.(k) with DKeep _ | DAdd _ -> 1 | DRemove _ -> 0)
     done;
-    let emitted = ref false in
+    let candidates =
+      List.map
+        (fun (start, hunk) ->
+          let stop = start + Array.length hunk in
+          let orig_start = orig_line_at.(start) in
+          let orig_len = orig_line_at.(stop) - orig_start in
+          let trans_len = trans_line_at.(stop) - trans_line_at.(start) in
+          let keep =
+            match keep_hunk with
+            | None -> true
+            | Some f -> f ~orig_start ~orig_len
+          in
+          (orig_start, orig_len, trans_len, hunk, keep))
+        hunks
+    in
+    (* Validate the actual effect of skipping hunks. A dropped hunk
+       contributes its original lines instead of the replacement lines. *)
+    let filtered_ok =
+      match accept_filtered with
+      | None -> true
+      | Some accept
+        when List.exists (fun (_, _, _, _, keep) -> not keep) candidates ->
+          let lines = ref [] and cursor = ref 0 in
+          let copy_until stop =
+            while !cursor < stop do
+              lines := orig_arr.(!cursor) :: !lines;
+              incr cursor
+            done
+          in
+          List.iter
+            (fun (start, len, _, hunk, keep) ->
+              if keep then (
+                copy_until start;
+                Array.iter
+                  (function
+                    | DKeep l | DAdd l -> lines := l :: !lines | DRemove _ -> ())
+                  hunk;
+                cursor := start + len))
+            candidates;
+          copy_until (Array.length orig_arr);
+          let rebuilt = String.concat "\n" (List.rev !lines) in
+          accept (if terminated then rebuilt ^ "\n" else rebuilt)
+      | Some _ -> true
+    in
+    let emitted = ref false and offset = ref 0 in
     List.iter
-      (fun (start_op, hunk) ->
-        let orig_start = orig_line_at.(start_op) in
-        let trans_start = trans_line_at.(start_op) in
-        let orig_len =
-          Array.fold_left
-            (fun a op ->
-              match op with DKeep _ | DRemove _ -> a + 1 | DAdd _ -> a)
-            0 hunk
-        in
-        let trans_len =
-          Array.fold_left
-            (fun a op ->
-              match op with DKeep _ | DAdd _ -> a + 1 | DRemove _ -> a)
-            0 hunk
-        in
-        let keep =
-          match keep_hunk with
-          | None -> true
-          | Some f -> f ~orig_start ~orig_len
-        in
-        if keep then begin
+      (fun (orig_start, orig_len, trans_len, hunk, keep) ->
+        if keep || not filtered_ok then begin
+          let trans_start = orig_start + !offset in
+          offset := !offset + trans_len - orig_len;
           emitted := true;
           (* Standard unified-diff hunk header with real line numbers. A
              zero-length side uses the position itself (git's [-0,0] / [-l,0]
@@ -131,5 +173,5 @@ let generate_diff ?(context = 3) ?keep_hunk ?before_path ~file_path ~original
                   Buffer.add_char buf '\n')
             hunk
         end)
-      hunks;
+      candidates;
     if !emitted then Buffer.contents buf else ""

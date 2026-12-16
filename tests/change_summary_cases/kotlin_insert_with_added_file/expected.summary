@@ -1,0 +1,30 @@
+# residual
+--- a/a.kt
++++ b/a.kt
+@@ -3,0 +4,1 @@
++import x.Beta
+@@ -9,0 +11,9 @@
++private fun Backend.removeAccount() {
++    dataSource.connection.use { conn ->
++        migrations("") { commonSql("remove_account") }
++            .single()
++            .statements(conn, Beta.make())
++        conn.commit()
++    }
++}
++
+
+# residual
+--- /dev/null
++++ b/new.kt
+@@ -0,0 +1,10 @@
++package p
++
++import x.Beta
++
++class NewTest {
++    private fun Connection.migrate() =
++        migrations("") { commonSql("remove_account") }
++            .single()
++            .statements(this, Beta.make())
++}

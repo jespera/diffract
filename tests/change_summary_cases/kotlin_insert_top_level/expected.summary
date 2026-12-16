@@ -1,0 +1,8 @@
+# residual
+--- a/a.kt
++++ b/a.kt
+@@ -6,0 +7,4 @@
++fun mid() {
++    println("mid")
++}
++
