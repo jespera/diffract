@@ -929,7 +929,7 @@ let propose_anchored (anchored_raw : (string * (int * int) * cluster) list) :
      realisation is treated as exempt (round 2) exactly as before. *)
   let anchored_grouped =
     pre_group_identical (List.map (fun (_, _, c) -> c) anchored_pooled)
-    |> List.map (fun c -> (render_pattern_body_surgical c.pattern, c))
+    |> List.map (fun c -> (render_pattern_body c.pattern, c))
   in
   List.iter
     (fun (pattern_text, c) ->
@@ -1331,7 +1331,7 @@ let live_anchored_candidates (env : tier_env) ~(anchored : anchored_stream)
     List.iter
       (fun (key, _, c) ->
         if pool_live key (lang_of c) then
-          Hashtbl.replace live (render_pattern_body_surgical c.pattern) ())
+          Hashtbl.replace live (render_pattern_body c.pattern) ())
       anchored.an_pooled;
     live
   in
