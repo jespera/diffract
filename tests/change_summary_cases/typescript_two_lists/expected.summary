@@ -1,0 +1,17 @@
+# rule R1  support=9  language=typescript
+@@
+match: strict
+@@
+- load(
++ fetchData(
+  ...
+  )
+- .merge(
++ .combine(
+  ...
+  )
+- .finish()
+# sites R1
+T1.ts
+T2.ts
+T3.ts

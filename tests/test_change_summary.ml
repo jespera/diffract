@@ -473,6 +473,17 @@ let tests =
   in
   case_tests @ roundtrip_tests
   @ [
+      Alcotest.test_case "alignment distinguishes holes from literal names"
+        `Quick (fun () ->
+          let open Diffract__Cs_pattern in
+          let literal = Diffract__Cs_types.Leaf { node_type = "identifier"; value = "_H0" } in
+          let hole = Diffract__Cs_types.Hole 0 in
+          Alcotest.(check string) "same spelling" (render_pat_node literal)
+            (render_pat_node hole);
+          Alcotest.(check bool) "different atoms require an edit" true
+            (match align_pattern { before = literal; after = hole } with
+            | [ Replace _ ] -> true
+            | _ -> false));
       Alcotest.test_case "disjoint residual cannot restore deleted arguments"
         `Quick (fun () ->
           let open Diffract__Cs_evaluate in

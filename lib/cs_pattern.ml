@@ -141,20 +141,39 @@ let rec of_src source (n : Tree.src Tree.t) : pat_node =
    concrete leaf, not from this name. *)
 let hole_name h = Printf.sprintf "_H%d" h
 
-let rec render_pat_node = function
-  | Hole h -> hole_name h
-  | Ellipsis -> "..."
-  | Leaf { value; _ } -> value
-  | PNode { children = []; node_type; _ } -> node_type
+let rec walk_pattern ~atom ~text ~on_list = function
+  | (Hole _ | Ellipsis | Leaf _ | PNode { children = []; _ }) as p -> atom p
+  | PNode
+      {
+        children = [ { child = Ellipsis; _ } ];
+        template = [ Lit op; Slot 0; Lit cl ];
+        _;
+      } ->
+      on_list op cl
   | PNode { children; template; _ } ->
       let arr = Array.of_list children in
-      let buf = Buffer.create 32 in
       List.iter
         (function
-          | Lit s -> Buffer.add_string buf s
-          | Slot i -> Buffer.add_string buf (render_pat_node arr.(i).child))
-        template;
-      Buffer.contents buf
+          | Lit s -> text s
+          | Slot i -> walk_pattern ~atom ~text ~on_list arr.(i).child)
+        template
+
+let render_pat_node root =
+  let buf = Buffer.create 32 in
+  let text = Buffer.add_string buf in
+  let on_list op cl =
+    text op;
+    text "...";
+    text cl
+  in
+  let atom = function
+    | Hole h -> text (hole_name h)
+    | Ellipsis -> text "..."
+    | Leaf { value; _ } -> text value
+    | PNode { node_type; _ } -> text node_type
+  in
+  walk_pattern ~atom ~text ~on_list root;
+  Buffer.contents buf
 
 let rec collect_holes acc = function
   | Hole h -> if List.mem h acc then acc else h :: acc
@@ -329,43 +348,79 @@ let render_pattern_body_field ?(omit = fun (_ : string option) -> false)
       | _ -> render_pattern_body_plain ep)
   | _ -> render_pattern_body_plain ep
 
-(** Surgical render (§3.2 anchored realisations): lines common to both sides
-    become context lines, so the transform's edit spans only the changed lines.
-    With the whole-construct [-]/[+] render, the rule's landing zone covers the
-    entire matched construct — including holed arguments whose interior carries
-    *other* changes at the site, which the content gate then rejects ("remaining
-    change overlapping the landing zone"). Context lines shrink the zone to the
-    delta's own lines. Alignment is longest-common-prefix/suffix over rendered
-    lines plus a shared interior ellipsis. Falls back to the full
-    [-]/[+] render when nothing aligns. *)
-let render_pattern_body_surgical (ep : edit_pat) : string =
-  let b_lines = String.split_on_char '\n' (render_pat_node ep.before) in
-  let a_lines = String.split_on_char '\n' (render_pat_node ep.after) in
-  let rec common_prefix acc = function
-    | b :: bs, a :: as_ when b = a -> common_prefix (b :: acc) (bs, as_)
-    | rest -> (List.rev acc, rest)
+type fragment = Atom of pat_node | Literal of string
+type pattern_line = fragment list
+type operation = Keep of pattern_line | Replace of pattern_line list * pattern_line list
+
+(* Preserve atom identity until serialization. Only template newlines can
+   divide an edit: a newline inside a leaf belongs to the leaf itself. *)
+let segments ~split_lists root =
+  let gap = ref [] and lists = ref [] in
+  let push f = gap := f :: !gap in
+  let atom p = push (Atom p) in
+  let text s = if s <> "" then push (Literal s) in
+  let on_list op cl =
+    text op;
+    if split_lists then begin
+      lists := ((op, cl), List.rev !gap) :: !lists;
+      gap := []
+    end else begin
+      atom Ellipsis;
+      text cl
+    end
   in
-  let prefix, (b_rest, a_rest) = common_prefix [] (b_lines, a_lines) in
-  let suffix, (b_mid_rev, a_mid_rev) =
-    common_prefix [] (List.rev b_rest, List.rev a_rest)
-  in
-  let suffix = List.rev suffix in
-  let b_mid = List.rev b_mid_rev and a_mid = List.rev a_mid_rev in
-  (* [multiline_ellipsis_lists] puts the ellipsis on its own line,
-     but a following edit can still share the closing delimiter's line.
-     Align one unambiguous interior list, keeping its close in context. *)
-  let split_list lines =
-    let rec loop acc = function
-      | "..." :: close :: rest
-        when close <> "" && String.contains ")]}>" close.[0]
-             && not (List.mem "..." rest) ->
-          let tail = String.sub close 1 (String.length close - 1) in
-          Some (List.rev acc, close.[0], if tail = "" then rest else tail :: rest)
-      | "..." :: _ | [] -> None
-      | line :: rest -> loop (line :: acc) rest
+  walk_pattern ~atom ~text ~on_list root;
+  (List.rev !lists, List.rev !gap)
+
+let align_gap before after =
+  let lines fragments =
+    let line = ref [] and acc = ref [] in
+    let finish () =
+      acc := List.rev !line :: !acc;
+      line := []
     in
-    loop [] lines
+    List.iter
+      (function
+        | Atom _ as f -> line := f :: !line
+        | Literal s ->
+            String.split_on_char '\n' s
+            |> List.iteri (fun i part ->
+                   if i > 0 then finish ();
+                   if part <> "" then line := Literal part :: !line))
+      fragments;
+    if fragments <> [] then finish ();
+    List.rev !acc
   in
+  let rec shared acc xs ys =
+    match xs, ys with
+    | x :: xs, y :: ys when x = y -> shared (Keep x :: acc) xs ys
+    | _ -> (acc, xs, ys)
+  in
+  let pre, b, a = shared [] (lines before) (lines after) in
+  let post, b, a = shared [] (List.rev b) (List.rev a) in
+  let middle =
+    match (b, a) with
+    | [], [] -> post
+    | _ -> Replace (List.rev b, List.rev a) :: post
+  in
+  List.rev_append pre middle
+
+(* Pair collapsed lists in order only when the full delimiter sequences
+   agree. The site evaluator validates this proposed correspondence. *)
+let align_pattern ep =
+  let split_lists = contains_ellipsis ep.after in
+  let bs, bt = segments ~split_lists ep.before in
+  let items, tail = segments ~split_lists ep.after in
+  if List.map fst bs <> List.map fst items then
+    align_gap (snd (segments ~split_lists:false ep.before))
+      (snd (segments ~split_lists:false ep.after))
+  else
+    let align_list ((_, close), b) (_, a) =
+      align_gap b a @ [ Keep [ Atom Ellipsis ]; Keep [ Literal close ] ]
+    in
+    List.concat (List.map2 align_list bs items) @ align_gap bt tail
+
+let render_pattern_body (ep : edit_pat) : string =
   let holes = edit_hole_list ep in
   let buf = Buffer.create 128 in
   Buffer.add_string buf "@@\nmatch: strict\n";
@@ -375,74 +430,23 @@ let render_pattern_body_surgical (ep : edit_pat) : string =
         (Printf.sprintf "metavar %s: single\n" (hole_name h)))
     holes;
   Buffer.add_string buf "@@\n";
-  List.iter
-    (fun l -> Buffer.add_string buf (Printf.sprintf "  %s\n" l))
-    prefix;
-  let emit_edit before after =
-    let nb = List.length before in
-    List.iteri
-      (fun i l ->
-        Buffer.add_string buf
-          (Printf.sprintf "%s %s\n" (if i < nb then "-" else "+") l))
-      (dedent_block (before @ after))
+  let render_line parts =
+    List.map (function Atom p -> render_pat_node p | Literal s -> s) parts
+    |> String.concat "" |> String.split_on_char '\n'
   in
-  (match (split_list b_mid, split_list a_mid) with
-  | Some (b, c, bs), Some (a, d, rest)
-    when c = d && contains_ellipsis ep.before && contains_ellipsis ep.after ->
-      emit_edit b a;
-      Printf.bprintf buf "  ...\n  %c\n" c;
-      emit_edit bs rest
-  | _ -> emit_edit b_mid a_mid);
   List.iter
-    (fun l -> Buffer.add_string buf (Printf.sprintf "  %s\n" l))
-    suffix;
+    (function
+      | Keep parts ->
+          List.iter (Printf.bprintf buf "  %s\n") (render_line parts)
+      | Replace (before, after) ->
+          let b = List.concat_map render_line before in
+          let a = List.concat_map render_line after in
+          let nb = List.length b in
+          List.iteri
+            (fun i l -> Printf.bprintf buf "%s %s\n" (if i < nb then "-" else "+") l)
+            (dedent_block (b @ a)))
+    (align_pattern ep);
   Buffer.contents buf
-
-(** Put a collapsed bracket group ({!ellipsis_list_of}'s [{...}] shape) one part
-    per line — [{], [...], [}] — so the surgical render's line alignment can
-    land the shared ellipsis in the common prefix/suffix as context lines.
-    Narrow by design: only the exact single-[Ellipsis] bracket template is
-    rewritten; anything else passes through untouched. *)
-let rec multiline_ellipsis_lists = function
-  | PNode
-      ({
-         children = [ { child = Ellipsis; _ } ];
-         template = [ Lit o; Slot 0; Lit c ];
-         _;
-       } as n) ->
-      PNode { n with template = [ Lit (o ^ "\n"); Slot 0; Lit ("\n" ^ c) ] }
-  | PNode n ->
-      PNode
-        {
-          n with
-          children =
-            List.map
-              (fun c -> { c with child = multiline_ellipsis_lists c.child })
-              n.children;
-        }
-  | (Hole _ | Leaf _ | Ellipsis) as p -> p
-
-(** Render an edit_pat as a .pat-style spatch block body, through the surgical
-    line-aligned form: lines shared by both sides render as context, only the
-    true delta carries [-]/[+] markers (falling back to the plain
-    whole-construct render when nothing aligns). Two reasons. An [Ellipsis] on
-    the after side is only expressible on a context line (the matcher rejects
-    ['...'] on a ['+'] line — a match-side binder has nothing to bind in a
-    replacement), so those edits additionally get their collapsed bracket groups
-    broken one part per line first, letting the shared [{], [...], [}] lines
-    align into context. And for everything else the aligned form is simply the
-    more precise statement of the rule — a keyword rewrite of a multi-line
-    construct reads as its one changed line, not as delete-all, reinsert-all. *)
-let render_pattern_body (ep : edit_pat) : string =
-  let ep =
-    if contains_ellipsis ep.after then
-      {
-        before = multiline_ellipsis_lists ep.before;
-        after = multiline_ellipsis_lists ep.after;
-      }
-    else ep
-  in
-  render_pattern_body_surgical ep
 
 (** Render a removal-only pattern as a .pat-style block body containing only [-]
     lines. Used for unpaired Before_side one-sided clusters that survive M1.6
