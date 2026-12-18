@@ -473,6 +473,32 @@ let tests =
   in
   case_tests @ roundtrip_tests
   @ [
+      Alcotest.test_case "disjoint residual cannot restore deleted arguments"
+        `Quick (fun () ->
+          let open Diffract__Cs_evaluate in
+          let ctx = Context.create () and language = "kotlin" in
+          let path = "Sample.kt" in
+          let file =
+            Diffract__Cs_types.Modified
+              {
+                path;
+                moved_to = None;
+                language;
+                before_source = "fun f() = pack(1).seal()";
+                after_source = "fun f() = sealedPack(1)";
+              }
+          in
+          let si = Hashtbl.find (build_site_db ~ctx { files = [ file ] }) path in
+          let evaluate body =
+            let pattern_text = "@@\nmatch: strict\n@@\n" ^ body in
+            site_eval ~ctx ~language ~pattern_text si
+          in
+          let bad = evaluate "- pack(...).seal\n+ sealedPack\n" in
+          Alcotest.(check bool)
+            "reject detour through sealedPack()" false
+            (bad.ev_exact || bad.ev_decomposable);
+          let good = evaluate "- pack(\n+ sealedPack(\n  ...\n  )\n- .seal()\n" in
+          Alcotest.(check bool) "accept preserved arguments" true good.ev_exact);
       Alcotest.test_case "one-sided import removals surfaced" `Quick
         test_one_sided_extraction;
       (* §9.3 mixed per-site after= rendering: a common-factor rule whose
