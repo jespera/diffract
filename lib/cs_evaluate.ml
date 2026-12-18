@@ -362,23 +362,10 @@ let edit_touches_region source (ed : Matcher.edit) rs re =
     in the file.
 
     {b Content}: apply the rule ([t''] = the transformed source) and re-diff
-    against the real after-source. No remaining change may overlap the rule's
-    landing zones: a zone that still differs from [t'] means the rule wrote
-    something other than what the changeset wrote there (claiming [f → h] where
-    the change was [f → g]). Comparing via a re-diff rather than reconstructing
-    expected text from the region list keeps separator tokens and layout — which
-    the node-level regions do not cover — out of the comparison.
-
-    A site where the rule produces no edits fails too — the rendered rule cannot
-    fire there at all (the old zero-match applicability failure, e.g. a
-    [property_identifier] rendered standalone re-parsing as a bare
-    [identifier]).
-
-    M1 emission policy: this is the [exact] classification only — the rule fully
-    explains every region it touches; regions it does not touch are other rules'
-    or residuals' business. A site where the rule makes safe-but-partial
-    progress {e within} a region (the residual case, §4.4) is shed until M1.9b
-    can attach residuals to state the gap honestly. *)
+    against the real after-source. Disjoint landing zones classify the
+    site as exact. Overlap requires net progress to qualify as decomposable.
+    Both classifications require the whole-file distance equation above:
+    edits outside the landing zones can also undo work. *)
 type site_evaluation = {
   ev_exact : bool;
       (** the gate verdict: the candidate fires and fully explains every region
@@ -586,14 +573,18 @@ let site_eval ~ctx ~language ~pattern_text (si : site_info) : site_evaluation =
             in
             gap < explained
           in
-          let decomposable =
-            (not exact) && net_progress
-            && Leaf_metric.geodesic ~d_endpoints:si.si_d_endpoints
-                 ~before:si.si_before_leaves
-                 ~mid:(Leaf_metric.leaves ~source:t'' bt.Tree.root)
-                 ~after:si.si_after_leaves ()
-          in
-          if not (exact || decomposable) then no_fire
+          (* A disjoint residual can still undo a deletion. For example,
+             replacing [f(x).g] by [h] leaves [h()] and the insertion of
+             [x] falls outside [h]. Check direction for both verdicts. *)
+          let decomposable = (not exact) && net_progress in
+          if
+            not (exact || decomposable)
+            || not
+                 (Leaf_metric.geodesic ~d_endpoints:si.si_d_endpoints
+                    ~before:si.si_before_leaves
+                    ~mid:(Leaf_metric.leaves ~source:t'' bt.Tree.root)
+                    ~after:si.si_after_leaves ())
+          then no_fire
           else
             let resolved =
               (* a region is resolved iff some edit touches it and its
