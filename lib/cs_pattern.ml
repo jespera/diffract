@@ -336,7 +336,7 @@ let render_pattern_body_field ?(omit = fun (_ : string option) -> false)
     *other* changes at the site, which the content gate then rejects ("remaining
     change overlapping the landing zone"). Context lines shrink the zone to the
     delta's own lines. Alignment is longest-common-prefix/suffix over rendered
-    lines — exact for single-delta anchored variants; falls back to the full
+    lines plus a shared interior ellipsis. Falls back to the full
     [-]/[+] render when nothing aligns. *)
 let render_pattern_body_surgical (ep : edit_pat) : string =
   let b_lines = String.split_on_char '\n' (render_pat_node ep.before) in
@@ -351,32 +351,52 @@ let render_pattern_body_surgical (ep : edit_pat) : string =
   in
   let suffix = List.rev suffix in
   let b_mid = List.rev b_mid_rev and a_mid = List.rev a_mid_rev in
-  if prefix = [] && suffix = [] then render_pattern_body_plain ep
-  else begin
-    let holes = edit_hole_list ep in
-    let buf = Buffer.create 128 in
-    Buffer.add_string buf "@@\nmatch: strict\n";
-    List.iter
-      (fun h ->
-        Buffer.add_string buf
-          (Printf.sprintf "metavar %s: single\n" (hole_name h)))
-      holes;
-    Buffer.add_string buf "@@\n";
-    List.iter
-      (fun l -> Buffer.add_string buf (Printf.sprintf "  %s\n" l))
-      prefix;
-    let nb = List.length b_mid in
-    let dedented = dedent_block (b_mid @ a_mid) in
+  (* [multiline_ellipsis_lists] puts the ellipsis on its own line,
+     but a following edit can still share the closing delimiter's line.
+     Align one unambiguous interior list, keeping its close in context. *)
+  let split_list lines =
+    let rec loop acc = function
+      | "..." :: close :: rest
+        when close <> "" && String.contains ")]}>" close.[0]
+             && not (List.mem "..." rest) ->
+          let tail = String.sub close 1 (String.length close - 1) in
+          Some (List.rev acc, close.[0], if tail = "" then rest else tail :: rest)
+      | "..." :: _ | [] -> None
+      | line :: rest -> loop (line :: acc) rest
+    in
+    loop [] lines
+  in
+  let holes = edit_hole_list ep in
+  let buf = Buffer.create 128 in
+  Buffer.add_string buf "@@\nmatch: strict\n";
+  List.iter
+    (fun h ->
+      Buffer.add_string buf
+        (Printf.sprintf "metavar %s: single\n" (hole_name h)))
+    holes;
+  Buffer.add_string buf "@@\n";
+  List.iter
+    (fun l -> Buffer.add_string buf (Printf.sprintf "  %s\n" l))
+    prefix;
+  let emit_edit before after =
+    let nb = List.length before in
     List.iteri
       (fun i l ->
         Buffer.add_string buf
           (Printf.sprintf "%s %s\n" (if i < nb then "-" else "+") l))
-      dedented;
-    List.iter
-      (fun l -> Buffer.add_string buf (Printf.sprintf "  %s\n" l))
-      suffix;
-    Buffer.contents buf
-  end
+      (dedent_block (before @ after))
+  in
+  (match (split_list b_mid, split_list a_mid) with
+  | Some (b, c, bs), Some (a, d, rest)
+    when c = d && contains_ellipsis ep.before && contains_ellipsis ep.after ->
+      emit_edit b a;
+      Printf.bprintf buf "  ...\n  %c\n" c;
+      emit_edit bs rest
+  | _ -> emit_edit b_mid a_mid);
+  List.iter
+    (fun l -> Buffer.add_string buf (Printf.sprintf "  %s\n" l))
+    suffix;
+  Buffer.contents buf
 
 (** Put a collapsed bracket group ({!ellipsis_list_of}'s [{...}] shape) one part
     per line — [{], [...], [}] — so the surgical render's line alignment can

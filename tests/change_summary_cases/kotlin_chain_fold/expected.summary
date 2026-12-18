@@ -1,0 +1,13 @@
+# rule R1  support=6  language=kotlin
+@@
+match: strict
+@@
+- pack(
++ sealedPack(
+  ...
+  )
+- .seal()
+# sites R1
+F1.kt
+F2.kt
+F3.kt
