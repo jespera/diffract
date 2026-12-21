@@ -1,0 +1,15 @@
+# rule R1  support=3  language=typescript
+@@
+match: strict
+metavar _H0: single
+@@
+  function _H0(
+  ...
+- ) {
++ ): void {
+  ...
+  }
+# sites R1
+F1.ts
+F2.ts
+F3.ts
