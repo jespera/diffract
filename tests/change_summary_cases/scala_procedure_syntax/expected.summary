@@ -1,0 +1,15 @@
+# rule R1  support=3  language=scala
+@@
+match: strict
+metavar _H0: single
+@@
+  def _H0(
+  ...
+- ) {
++ ): Unit = {
+  ...
+  }
+# sites R1
+A1.scala
+A2.scala
+A3.scala

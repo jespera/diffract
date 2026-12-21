@@ -405,6 +405,25 @@ let align_gap before after =
   in
   List.rev_append pre middle
 
+(* A replacement starts at its first matched token. Leaving the closing
+   delimiter in context would strand the old whitespace before that token:
+   [) {] becoming [): Unit = {] would yield [) : Unit = {]. Include the
+   delimiter in a two-sided edit when the boundary spacing changes. *)
+let prepend_close close ops =
+  let spacing = function
+    | Literal s :: _ ->
+        let rec scan i =
+          if i < String.length s && is_ws s.[i] then scan (i + 1) else i
+        in
+        String.sub s 0 (scan 0)
+    | _ -> ""
+  in
+  let token = Literal close in
+  match ops with
+  | Replace (b :: bs, a :: rest) :: tail when spacing b <> spacing a ->
+      Replace ((token :: b) :: bs, (token :: a) :: rest) :: tail
+  | _ -> Keep [ token ] :: ops
+
 (* Pair collapsed lists in order only when the full delimiter sequences
    agree. The site evaluator validates this proposed correspondence. *)
 let align_pattern ep =
@@ -415,10 +434,10 @@ let align_pattern ep =
     align_gap (snd (segments ~split_lists:false ep.before))
       (snd (segments ~split_lists:false ep.after))
   else
-    let align_list ((_, close), b) (_, a) =
-      align_gap b a @ [ Keep [ Atom Ellipsis ]; Keep [ Literal close ] ]
-    in
-    List.concat (List.map2 align_list bs items) @ align_gap bt tail
+    List.fold_right2
+      (fun ((_, close), b) (_, a) rest ->
+        align_gap b a @ (Keep [ Atom Ellipsis ] :: prepend_close close rest))
+      bs items (align_gap bt tail)
 
 let render_pattern_body (ep : edit_pat) : string =
   let holes = edit_hole_list ep in
