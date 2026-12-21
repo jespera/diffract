@@ -1,0 +1,16 @@
+# rule R1  support=3  language=kotlin
+@@
+match: strict
+metavar _H0: single
+metavar _H1: single
+@@
+  fun _H0(
+  ...
+- ) {
++ ): Unit {
+      _H1
+  }
+# sites R1
+F1.kt
+F2.kt
+F3.kt

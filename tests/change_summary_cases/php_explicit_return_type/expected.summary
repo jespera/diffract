@@ -1,0 +1,15 @@
+# rule R1  support=3  language=php
+@@
+match: strict
+metavar _H0: single
+@@
+  function _H0(
+  ...
+- ) {
++ ): void {
+  ...
+  }
+# sites R1
+F1.php
+F2.php
+F3.php
